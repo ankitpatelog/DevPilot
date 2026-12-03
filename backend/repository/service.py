@@ -7,6 +7,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
+from backend.repository.indexer import index_repository
 
 from backend.config import get_settings
 from backend.core.exceptions import (
@@ -185,16 +186,19 @@ def _repository_root(repository_id: str) -> Path:
 def _save_ingestion_result(
     repository_id: str,
     *,
+    repository_root: Path,
     commit_sha: str,
     project_metadata: dict,
     files: list[dict],
 ) -> None:
     """
-    Save the file index, project metadata and ready status atomically.
+    Save repository metadata and build the code index in one transaction.
 
-    If any database operation fails, the transaction is rolled back and
-    the repository is not marked ready.
+    The repository becomes ready only after file records, project metadata,
+    and the code index have been saved successfully.
     """
+    settings = get_settings()
+
     with database_connection() as connection:
         connection.execute(
             """
@@ -243,6 +247,15 @@ def _save_ingestion_result(
             ),
         )
 
+        index_result = index_repository(
+            connection,
+            repository_id=repository_id,
+            repository_root=repository_root,
+            commit_sha=commit_sha,
+            scanned_files=files,
+            max_file_size_bytes=settings.max_file_size_bytes,
+        )
+
         connection.execute(
             """
             UPDATE repositories
@@ -254,6 +267,14 @@ def _save_ingestion_result(
             (commit_sha, repository_id),
         )
 
+    logger.info(
+        "Code index built: repository_id=%s files=%s symbols=%s "
+        "parse_errors=%s",
+        repository_id,
+        index_result.indexed_files,
+        index_result.indexed_symbols,
+        index_result.parse_errors,
+    )
 
 def clone_repository(repository_id: str) -> None:
     """
@@ -326,6 +347,7 @@ def clone_repository(repository_id: str) -> None:
 
         _save_ingestion_result(
             repository_id,
+            repository_root=downloaded_path,
             commit_sha=download.commit_sha,
             project_metadata=project_metadata,
             files=scan["files"],

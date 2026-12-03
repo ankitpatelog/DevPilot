@@ -12,6 +12,11 @@ from backend.repository.github_client import (
     GitHubRepositoryMetadata,
 )
 from backend.repository import service as repository_service
+from backend.repository.indexer import (
+    RepositoryIndexError,
+    search_code,
+    search_symbols,
+)
 
 
 @pytest.fixture
@@ -172,3 +177,111 @@ def test_metadata_failure_marks_repository_failed(
 
     assert details["status"] == "failed"
     assert details["error"] == "GitHub metadata request failed."
+    
+
+def test_ingestion_builds_searchable_code_and_symbol_index(
+    client: TestClient,
+):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+
+    assert response.status_code == 202
+    repository_id = response.json()["id"]
+
+    details = client.get(
+        f"/repositories/{repository_id}"
+    ).json()
+
+    assert details["status"] == "ready"
+
+    with database_connection() as connection:
+        code_results = search_code(
+            connection,
+            repository_id=repository_id,
+            query="hello",
+        )
+
+        symbols = search_symbols(
+            connection,
+            repository_id=repository_id,
+            query="print",
+        )
+
+        index_run = connection.execute(
+            """
+            SELECT commit_sha, indexed_files, indexed_symbols, parse_errors
+            FROM code_index_runs
+            WHERE repository_id = ?
+            """,
+            (repository_id,),
+        ).fetchone()
+
+    assert [result["path"] for result in code_results] == [
+        "backend/main.py"
+    ]
+
+    # The fixture contains a call to print(), not a function definition.
+    assert symbols == []
+
+    assert index_run is not None
+    assert index_run["commit_sha"] == "a" * 40
+    assert index_run["indexed_files"] == 2
+    assert index_run["indexed_symbols"] == 0
+    assert index_run["parse_errors"] == 0
+
+
+def test_index_failure_marks_repository_failed(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def fail_index(*args, **kwargs):
+        raise RepositoryIndexError("Simulated index failure.")
+
+    monkeypatch.setattr(
+        repository_service,
+        "index_repository",
+        fail_index,
+    )
+
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+
+    assert response.status_code == 202
+    repository_id = response.json()["id"]
+
+    details = client.get(
+        f"/repositories/{repository_id}"
+    ).json()
+
+    assert details["status"] == "failed"
+
+    # RepositoryIndexError is currently handled as an unexpected internal
+    # error by the service, so internal details are not returned to the UI.
+    assert details["error"] == "Repository ingestion failed unexpectedly."
+
+    with database_connection() as connection:
+        file_count = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM repository_files
+            WHERE repository_id = ?
+            """,
+            (repository_id,),
+        ).fetchone()[0]
+
+        metadata_count = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM repository_project_metadata
+            WHERE repository_id = ?
+            """,
+            (repository_id,),
+        ).fetchone()[0]
+
+    # The ingestion transaction was rolled back.
+    assert file_count == 0
+    assert metadata_count == 0
