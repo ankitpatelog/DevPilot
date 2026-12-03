@@ -9,13 +9,17 @@ pydantic>=2.8,<3.0
 pydantic-settings>=2.4,<3.0
 python-dotenv>=1.0,<2.0
 
-# Tests
-pytest>=8.0,<9.0
-httpx>=0.27,<1.0
+# Multi-agent workflow and LLM
+langgraph==1.2.25
+langchain-openai==1.7.4
 
+# Repository analysis and context
 tomli>=2.0,<3.0; python_version < "3.11"
 tree-sitter
 tree-sitter-language-pack
 networkx>=3.2,<3.5
-
 tiktoken>=0.7,<1.0
+
+# Tests
+pytest>=8.0,<9.0
+httpx>=0.27,<1.0

@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Optional until the LLM client is added.
     llm_api_key: SecretStr | None = None
     llm_model: str = "gpt-4o-mini"
+    
+    # Optional digest-pinned Docker image for testing proposals.
+    sandbox_image: str | None = None
 
     workspace_dir: Path = Path("workspaces")
     database_path: Path = Path("data/engineering.db")

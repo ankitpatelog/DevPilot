@@ -8,8 +8,8 @@ python -m pytest tests/integration/test_api.py -v
 
 
 
-
-
+set "DEVPILOT_TEST_IMAGE=python@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34"
+python -m pytest tests/integration/test_docker_runner_integration.py -v
 
 
 
