@@ -114,3 +114,33 @@ class DependencyResponse(BaseModel):
     parse_issues: list[DependencyParseIssue] = Field(
         default_factory=list
     )
+    
+    
+class ContextPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(min_length=1, max_length=20_000)
+    target_file: str | None = Field(default=None, max_length=4096)
+    max_context_tokens: int = Field(default=4_000, ge=1, le=20_000)
+    max_candidate_files: int = Field(default=20, ge=1, le=100)
+
+
+class ContextCandidate(BaseModel):
+    path: str
+    score: int
+    reasons: list[str]
+
+
+class ContextPreviewResponse(BaseModel):
+    repository_id: str
+    commit_sha: str
+    task: str
+    target_file: str | None
+    repository_text: str
+    token_count: int
+    candidates: list[ContextCandidate]
+    included_labels: list[str]
+    truncated_labels: list[str]
+    omitted_labels: list[str]
+    duplicate_labels: list[str]
+    warnings: list[str]

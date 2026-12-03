@@ -17,3 +17,5 @@ tomli>=2.0,<3.0; python_version < "3.11"
 tree-sitter
 tree-sitter-language-pack
 networkx>=3.2,<3.5
+
+tiktoken>=0.7,<1.0

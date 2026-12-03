@@ -23,6 +23,22 @@ from backend.schemas.repository import (
     SymbolSearchResponse,
 )
 
+from dataclasses import asdict
+
+from backend.context.context_builder import (
+    ContextBuildError,
+    build_context,
+)
+
+from backend.schemas.repository import (
+    ArchitectureReportResponse,
+    CodeSearchResponse,
+    ContextPreviewRequest,
+    ContextPreviewResponse,
+    DependencyResponse,
+    SymbolSearchResponse,
+)
+
 router = APIRouter(
     prefix="/repositories",
     tags=["repository intelligence"],
@@ -249,3 +265,42 @@ def get_repository_dependencies(
         "unresolved_import_count": len(graph.unresolved_imports),
         "parse_issues": parse_issues,
     }
+    
+    
+@router.post(
+    "/{repository_id}/context-preview",
+    response_model=ContextPreviewResponse,
+)
+def preview_repository_context(
+    repository_id: str,
+    payload: ContextPreviewRequest,
+) -> dict:
+    """
+    Build a read-only preview from the repository's indexed snapshot.
+
+    This endpoint does not start a task or call an LLM.
+    """
+    repository = _get_ready_repository(repository_id)
+
+    if not payload.task.strip():
+        raise InvalidInputError("Task cannot be empty.")
+
+    try:
+        with database_connection() as connection:
+            _require_current_index(connection, repository)
+
+            pack = build_context(
+                connection,
+                repository_id=repository_id,
+                commit_sha=repository["commit_sha"],
+                task=payload.task,
+                target_file=payload.target_file,
+                max_context_tokens=payload.max_context_tokens,
+                max_candidate_files=payload.max_candidate_files,
+            )
+
+    except ContextBuildError as exc:
+        # For example, a requested target is not in the index.
+        raise InvalidInputError(str(exc)) from exc
+
+    return asdict(pack)
