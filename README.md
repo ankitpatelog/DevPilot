@@ -2,6 +2,9 @@
 python -m streamlit run frontend/app.py
 uvicorn backend.main:app --reload --port 8000
 
+<!-- tests -->
+python -m pytest tests/integration/test_api.py -v
+
 
 
 
