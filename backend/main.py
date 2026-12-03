@@ -15,6 +15,7 @@ from backend.database.connection import (
     initialize_database,
     mark_interrupted_work,
 )
+from backend.api.intelligence_routes import router as intelligence_router
 
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ def create_app() -> FastAPI:
     app.include_router(file_router)
     app.include_router(task_router)
     app.include_router(patch_router)
+    app.include_router(intelligence_router)
 
     @app.get("/health", tags=["health"])
     def health() -> dict[str, str]:

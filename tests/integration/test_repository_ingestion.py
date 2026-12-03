@@ -178,6 +178,157 @@ def test_metadata_failure_marks_repository_failed(
     assert details["status"] == "failed"
     assert details["error"] == "GitHub metadata request failed."
     
+def test_code_search_endpoint(client: TestClient):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    search_response = client.get(
+        f"/repositories/{repository_id}/search/code",
+        params={"q": "hello"},
+    )
+
+    assert search_response.status_code == 200
+
+    results = search_response.json()["results"]
+
+    assert len(results) == 1
+    assert results[0]["path"] == "backend/main.py"
+    assert isinstance(results[0]["score"], float)
+
+
+def test_symbol_search_endpoint(client: TestClient):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    # The existing fixture has print('hello'), which is a call rather than
+    # a definition. Insert a symbol to test the HTTP response contract.
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO code_index_symbols (
+                repository_id,
+                file_path,
+                language,
+                name,
+                qualified_name,
+                symbol_type,
+                line,
+                end_line,
+                class_name,
+                is_async
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                repository_id,
+                "backend/main.py",
+                "python",
+                "example",
+                "example",
+                "function",
+                1,
+                1,
+                None,
+                0,
+            ),
+        )
+
+    search_response = client.get(
+        f"/repositories/{repository_id}/search/symbols",
+        params={"q": "example"},
+    )
+
+    assert search_response.status_code == 200
+
+    results = search_response.json()["results"]
+
+    assert len(results) == 1
+    assert results[0]["name"] == "example"
+    assert results[0]["symbol_type"] == "function"
+    assert results[0]["is_async"] is False
+
+
+def test_architecture_report_endpoint(client: TestClient):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    report_response = client.get(
+        f"/repositories/{repository_id}/report"
+    )
+
+    assert report_response.status_code == 200
+
+    report = report_response.json()
+
+    assert report["repository_id"] == repository_id
+    assert report["commit_sha"] == "a" * 40
+    assert report["total_files"] == 2
+
+    assert {
+        "name": "FastAPI",
+        "evidence": ["requirements.txt"],
+    } in report["frameworks"]
+
+    assert "backend/main.py" in report["entry_points"]
+
+
+def test_unknown_repository_returns_404_for_intelligence_routes(
+    client: TestClient,
+):
+    paths = [
+        "/repositories/missing/search/code?q=hello",
+        "/repositories/missing/search/symbols?q=hello",
+        "/repositories/missing/report",
+    ]
+
+    for path in paths:
+        response = client.get(path)
+        assert response.status_code == 404
+
+
+def test_search_rejects_repository_without_index(client: TestClient):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    with database_connection() as connection:
+        connection.execute(
+            "DELETE FROM code_index_runs WHERE repository_id = ?",
+            (repository_id,),
+        )
+
+    search_response = client.get(
+        f"/repositories/{repository_id}/search/code",
+        params={"q": "hello"},
+    )
+
+    assert search_response.status_code == 409
+
+
+def test_code_search_rejects_more_than_20_terms(client: TestClient):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    search_response = client.get(
+        f"/repositories/{repository_id}/search/code",
+        params={"q": " ".join(["word"] * 21)},
+    )
+
+    assert search_response.status_code == 400
 
 def test_ingestion_builds_searchable_code_and_symbol_index(
     client: TestClient,
@@ -232,6 +383,89 @@ def test_ingestion_builds_searchable_code_and_symbol_index(
     assert index_run["parse_errors"] == 0
 
 
+def test_dependency_endpoint_returns_indexed_file_results(
+    client: TestClient,
+):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    dependency_response = client.get(
+        f"/repositories/{repository_id}/dependencies",
+        params={"path": "backend/main.py"},
+    )
+
+    assert dependency_response.status_code == 200
+
+    result = dependency_response.json()
+
+    assert result["repository_id"] == repository_id
+    assert result["commit_sha"] == "a" * 40
+    assert result["path"] == "backend/main.py"
+
+    # The existing fixture contains print('hello') and no imports.
+    assert result["dependencies"] == []
+    assert result["importers"] == []
+    assert result["affected_files"] == []
+    assert result["unresolved_import_count"] == 0
+    assert result["parse_issues"] == []
+
+
+def test_dependency_endpoint_rejects_unknown_file(
+    client: TestClient,
+):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    dependency_response = client.get(
+        f"/repositories/{repository_id}/dependencies",
+        params={"path": "missing.py"},
+    )
+
+    assert dependency_response.status_code == 404
+
+
+def test_dependency_endpoint_rejects_unknown_repository(
+    client: TestClient,
+):
+    response = client.get(
+        "/repositories/missing/dependencies",
+        params={"path": "main.py"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_dependency_endpoint_rejects_missing_index(
+    client: TestClient,
+):
+    response = client.post(
+        "/repositories/connect",
+        json={"url": "https://github.com/example/project"},
+    )
+    repository_id = response.json()["id"]
+
+    with database_connection() as connection:
+        connection.execute(
+            """
+            DELETE FROM code_index_runs
+            WHERE repository_id = ?
+            """,
+            (repository_id,),
+        )
+
+    dependency_response = client.get(
+        f"/repositories/{repository_id}/dependencies",
+        params={"path": "backend/main.py"},
+    )
+
+    assert dependency_response.status_code == 409
+
 def test_index_failure_marks_repository_failed(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -281,6 +515,8 @@ def test_index_failure_marks_repository_failed(
             """,
             (repository_id,),
         ).fetchone()[0]
+        
+
 
     # The ingestion transaction was rolled back.
     assert file_count == 0
