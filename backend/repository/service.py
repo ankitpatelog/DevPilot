@@ -1,15 +1,12 @@
+from __future__ import annotations
+
 import hashlib
+import json
 import logging
-import os
-import re
 import shutil
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlsplit
 from uuid import uuid4
-
-import requests
 
 from backend.config import get_settings
 from backend.core.exceptions import (
@@ -18,23 +15,26 @@ from backend.core.exceptions import (
     NotFoundError,
 )
 from backend.database.connection import database_connection
+from backend.repository.downloader import (
+    RepositoryDownloadError,
+    download_repository,
+)
+from backend.repository.file_filter import check_entry
+from backend.repository.github_client import (
+    GitHubAPIError,
+    InvalidGitHubURLError,
+    fetch_repository_metadata,
+    parse_github_url,
+)
+from backend.repository.project_detector import detect_project
+from backend.repository.scanner import (
+    RepositoryScanError,
+    scan_repository,
+)
 
 
 logger = logging.getLogger(__name__)
 
-GITHUB_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
-
-EXCLUDED_NAMES = {
-    ".git",
-    ".env",
-    ".venv",
-    "venv",
-    "node_modules",
-    "__pycache__",
-    "dist",
-    "build",
-    ".next",
-}
 
 LANGUAGE_BY_EXTENSION = {
     ".py": "python",
@@ -61,57 +61,30 @@ LANGUAGE_BY_EXTENSION = {
 
 def validate_github_url(url: str) -> tuple[str, str, str]:
     """
-    Accept only canonical HTTPS GitHub repository URLs.
+    Adapt the new GitHub client to the service's existing error handling.
 
-    Examples:
-        https://github.com/owner/repository
-        https://github.com/owner/repository.git
+    InvalidInputError is converted to an HTTP 400 by FastAPI.
     """
-    parsed = urlsplit(url.strip())
+    try:
+        repository = parse_github_url(url)
+    except InvalidGitHubURLError as exc:
+        raise InvalidInputError(str(exc)) from exc
 
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname != "github.com"
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.port is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise InvalidInputError(
-            "Use an HTTPS GitHub repository URL such as "
-            "https://github.com/owner/repository."
-        )
-
-    parts = parsed.path.strip("/").split("/")
-
-    if len(parts) != 2:
-        raise InvalidInputError(
-            "The GitHub URL must contain exactly an owner and repository."
-        )
-
-    owner, repository = parts
-
-    if repository.endswith(".git"):
-        repository = repository[:-4]
-
-    if (
-        not owner
-        or not repository
-        or owner in {".", ".."}
-        or repository in {".", ".."}
-        or not GITHUB_NAME_PATTERN.fullmatch(owner)
-        or not GITHUB_NAME_PATTERN.fullmatch(repository)
-    ):
-        raise InvalidInputError("Invalid GitHub owner or repository name.")
-
-    canonical_url = f"https://github.com/{owner}/{repository}"
-
-    return owner, repository, canonical_url
+    return (
+        repository.owner,
+        repository.name,
+        repository.canonical_url,
+    )
 
 
 def create_repository(url: str) -> dict:
-    owner, name, canonical_url = validate_github_url(url)
+    """
+    Validate the URL and create a pending repository record.
+
+    The background route calls clone_repository() after returning the
+    initial record.
+    """
+    _, name, canonical_url = validate_github_url(url)
 
     repository_id = str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
@@ -120,7 +93,11 @@ def create_repository(url: str) -> dict:
         connection.execute(
             """
             INSERT INTO repositories (
-                id, name, url, status, created_at
+                id,
+                name,
+                url,
+                status,
+                created_at
             )
             VALUES (?, ?, ?, ?, ?)
             """,
@@ -137,12 +114,23 @@ def create_repository(url: str) -> dict:
 
 
 def get_repository(repository_id: str) -> dict:
+    """Return repository details and persisted project metadata."""
     with database_connection() as connection:
         row = connection.execute(
             """
-            SELECT id, name, url, status, commit_sha, error
+            SELECT
+                repositories.id,
+                repositories.name,
+                repositories.url,
+                repositories.status,
+                repositories.commit_sha,
+                repositories.error,
+                repository_project_metadata.metadata_json
             FROM repositories
-            WHERE id = ?
+            LEFT JOIN repository_project_metadata
+                ON repository_project_metadata.repository_id =
+                   repositories.id
+            WHERE repositories.id = ?
             """,
             (repository_id,),
         ).fetchone()
@@ -151,185 +139,234 @@ def get_repository(repository_id: str) -> dict:
         raise NotFoundError("Repository not found.")
 
     result = dict(row)
+    metadata_json = result.pop("metadata_json")
 
-    # Project detection is added in Subsystem 3.
-    result["project_metadata"] = {
-        "languages": [],
-        "frameworks": [],
-        "test_frameworks": [],
-        "total_files": None,
-    }
+    if metadata_json:
+        result["project_metadata"] = json.loads(metadata_json)
+    else:
+        # Existing repositories and pending clones may not have metadata.
+        result["project_metadata"] = {}
 
     return result
 
 
-def _update_repository(
+def _update_repository_status(
     repository_id: str,
     *,
     status: str,
-    commit_sha: str | None = None,
     error: str | None = None,
 ) -> None:
+    """Update status without discarding an existing commit SHA."""
     with database_connection() as connection:
         connection.execute(
             """
             UPDATE repositories
-            SET status = ?, commit_sha = ?, error = ?
+            SET status = ?, error = ?
             WHERE id = ?
             """,
-            (status, commit_sha, error, repository_id),
+            (status, error, repository_id),
         )
 
 
 def _repository_root(repository_id: str) -> Path:
     """
-    Repository IDs come from SQLite and are generated UUIDs.
+    Build the workspace path for a repository ID previously looked up in
+    the database.
 
-    A database lookup must happen before this path is used.
+    IDs created by this application are UUIDs.
     """
-    return get_settings().workspace_dir / "repos" / repository_id
+    return (
+        get_settings().workspace_dir
+        / "repos"
+        / repository_id
+    )
+
+
+def _save_ingestion_result(
+    repository_id: str,
+    *,
+    commit_sha: str,
+    project_metadata: dict,
+    files: list[dict],
+) -> None:
+    """
+    Save the file index, project metadata and ready status atomically.
+
+    If any database operation fails, the transaction is rolled back and
+    the repository is not marked ready.
+    """
+    with database_connection() as connection:
+        connection.execute(
+            """
+            DELETE FROM repository_files
+            WHERE repository_id = ?
+            """,
+            (repository_id,),
+        )
+
+        connection.executemany(
+            """
+            INSERT INTO repository_files (
+                repository_id,
+                path,
+                extension,
+                size_bytes,
+                content_hash
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    repository_id,
+                    file_record["path"],
+                    file_record["extension"],
+                    file_record["size_bytes"],
+                    file_record["hash"],
+                )
+                for file_record in files
+            ],
+        )
+
+        connection.execute(
+            """
+            INSERT INTO repository_project_metadata (
+                repository_id,
+                metadata_json
+            )
+            VALUES (?, ?)
+            ON CONFLICT(repository_id)
+            DO UPDATE SET metadata_json = excluded.metadata_json
+            """,
+            (
+                repository_id,
+                json.dumps(project_metadata),
+            ),
+        )
+
+        connection.execute(
+            """
+            UPDATE repositories
+            SET status = 'ready',
+                commit_sha = ?,
+                error = NULL
+            WHERE id = ?
+            """,
+            (commit_sha, repository_id),
+        )
 
 
 def clone_repository(repository_id: str) -> None:
     """
-    Background operation: verify public GitHub metadata, shallow clone,
-    and record the checked-out commit.
+    Background ingestion pipeline.
 
-    The metadata size check is an estimate, not a hard disk quota.
+    The existing API route already calls this function by name, so keeping
+    the name preserves compatibility with the frontend and existing tests.
+
+    Steps:
+      1. Retrieve repository metadata from GitHub.
+      2. Check GitHub's reported size.
+      3. Clone the default branch.
+      4. Scan accepted files.
+      5. Detect project technologies.
+      6. Persist results and mark the repository ready.
     """
-    repository = get_repository(repository_id)
-    owner, name, canonical_url = validate_github_url(repository["url"])
+    repository_record = get_repository(repository_id)
     settings = get_settings()
-    target = _repository_root(repository_id)
 
-    _update_repository(repository_id, status="cloning")
+    _update_repository_status(
+        repository_id,
+        status="cloning",
+    )
+
+    downloaded_path: Path | None = None
 
     try:
-        metadata_response = requests.get(
-            f"https://api.github.com/repos/{owner}/{name}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "multi-agent-ai-engineer",
-            },
-            timeout=settings.http_timeout_seconds,
-            allow_redirects=False,
+        repository = parse_github_url(repository_record["url"])
+
+        github_metadata = fetch_repository_metadata(
+            repository,
+            timeout_seconds=settings.http_timeout_seconds,
         )
 
-        if metadata_response.status_code != 200:
-            raise RuntimeError(
-                "Could not access the repository through the GitHub API. "
-                "Check that it is public and that GitHub rate limits "
-                "have not been exceeded."
+        # GitHub's reported size is in KB and is only an estimate.
+        if (
+            github_metadata.size_kb
+            > settings.max_repository_size_mb * 1024
+        ):
+            raise RepositoryDownloadError(
+                "Repository exceeds the configured size limit."
             )
 
-        metadata = metadata_response.json()
-
-        if metadata.get("private") is not False:
-            raise RuntimeError("Only public repositories are supported.")
-
-        size_kb = metadata.get("size")
-
-        if not isinstance(size_kb, int) or size_kb < 0:
-            raise RuntimeError("GitHub did not provide a valid repository size.")
-
-        if size_kb > settings.max_repository_size_mb * 1024:
-            raise RuntimeError("Repository exceeds the configured size limit.")
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        if target.exists():
-            raise RuntimeError("Repository workspace already exists.")
-
-        # Prevent interactive credential prompts and inherited Git configuration.
-        git_env = os.environ.copy()
-        git_env.update(
-            {
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_LFS_SKIP_SMUDGE": "1",
-            }
+        download = download_repository(
+            repository_id=repository_id,
+            repository_url=repository.canonical_url,
+            workspace_dir=settings.workspace_dir,
+            timeout_seconds=settings.git_clone_timeout_seconds,
         )
 
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.hooksPath=" + os.devnull,
-                "-c",
-                "protocol.file.allow=never",
-                "clone",
-                "--depth",
-                "1",
-                "--no-recurse-submodules",
-                "--",
-                canonical_url + ".git",
-                str(target),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=settings.git_clone_timeout_seconds,
-            env=git_env,
-        )
+        downloaded_path = download.local_path
 
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(target),
-                "rev-parse",
-                "HEAD",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=git_env,
-        )
-
-        commit_sha = result.stdout.strip()
-
-        if not re.fullmatch(r"[0-9a-fA-F]{40,64}", commit_sha):
-            raise RuntimeError("Git returned an invalid commit SHA.")
-
-        _update_repository(
+        _update_repository_status(
             repository_id,
-            status="ready",
-            commit_sha=commit_sha,
+            status="processing",
+        )
+
+        scan = scan_repository(
+            downloaded_path,
+            max_file_size_bytes=settings.max_file_size_bytes,
+        )
+
+        project_metadata = detect_project(
+            downloaded_path,
+            max_file_size_bytes=settings.max_file_size_bytes,
+        )
+
+        # Use the scanner's accepted-file count as the persisted count.
+        project_metadata["total_files"] = scan["total_files"]
+
+        _save_ingestion_result(
+            repository_id,
+            commit_sha=download.commit_sha,
+            project_metadata=project_metadata,
+            files=scan["files"],
+        )
+
+        logger.info(
+            "Repository ingestion completed: repository_id=%s files=%s",
+            repository_id,
+            scan["total_files"],
         )
 
     except Exception as exc:
-        logger.exception("Repository clone failed: repository_id=%s", repository_id)
+        logger.exception(
+            "Repository ingestion failed: repository_id=%s",
+            repository_id,
+        )
 
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        # Only remove a directory if the downloader successfully returned it.
+        # The downloader cleans up its own failed clone attempts.
+        if downloaded_path is not None:
+            shutil.rmtree(downloaded_path, ignore_errors=True)
 
-        if isinstance(exc, subprocess.TimeoutExpired):
-            message = "Repository clone timed out."
-        elif isinstance(exc, FileNotFoundError):
-            message = "Git is not installed or is not available on PATH."
-        elif isinstance(exc, requests.RequestException):
-            message = "Could not reach the GitHub API."
-        elif isinstance(exc, subprocess.CalledProcessError):
-            message = "Git could not clone the repository."
-        else:
+        if isinstance(
+            exc,
+            (
+                GitHubAPIError,
+                InvalidGitHubURLError,
+                RepositoryDownloadError,
+                RepositoryScanError,
+            ),
+        ):
             message = str(exc)
+        else:
+            # Avoid leaking local paths or internal exception details to the UI.
+            message = "Repository ingestion failed unexpectedly."
 
-        _update_repository(
+        _update_repository_status(
             repository_id,
             status="failed",
             error=message,
         )
-
-
-def _is_excluded_name(name: str) -> bool:
-    lowered = name.lower()
-
-    return (
-        lowered in EXCLUDED_NAMES
-        or lowered.startswith(".env.")
-    )
 
 
 def _resolve_safe_path(
@@ -337,20 +374,23 @@ def _resolve_safe_path(
     relative_path: str,
 ) -> tuple[Path, Path]:
     """
-    Resolve an existing repository path and reject traversal and symlinks.
+    Resolve a repository-relative path and apply the shared file filter.
 
-    The repository is assumed to be modified only by this application.
-    Stronger race-resistant filesystem isolation is a later hardening step.
+    The workspace is assumed to be controlled by this local application.
+    This is not a race-resistant defense against another process modifying
+    files concurrently.
     """
     repository = get_repository(repository_id)
 
     if repository["status"] != "ready":
         raise ConflictError("Repository is not ready for browsing.")
 
-    root = _repository_root(repository_id).resolve()
+    root = _repository_root(repository_id)
 
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         raise NotFoundError("Repository workspace not found.")
+
+    root = root.resolve()
 
     if "\x00" in relative_path or "\\" in relative_path:
         raise InvalidInputError("Invalid repository path.")
@@ -360,38 +400,60 @@ def _resolve_safe_path(
     if parsed_path.is_absolute() or ".." in parsed_path.parts:
         raise InvalidInputError("Path must stay inside the repository.")
 
-    current = root
+    candidate = root.joinpath(*parsed_path.parts)
 
-    for part in parsed_path.parts:
-        if part in {"", "."}:
-            continue
+    filter_result = check_entry(
+        root,
+        candidate,
+        max_file_size_bytes=get_settings().max_file_size_bytes,
+    )
 
-        if _is_excluded_name(part):
-            raise InvalidInputError("This path is excluded.")
+    if not filter_result.allowed:
+        if filter_result.reason in {
+            "unreadable_or_missing",
+            "not_regular_file",
+        }:
+            raise NotFoundError("Repository path not found.")
 
-        current = current / part
+        raise InvalidInputError(
+            f"Repository path is not available: {filter_result.reason}."
+        )
 
-        if current.is_symlink():
-            raise InvalidInputError("Symbolic links are not supported.")
-
-    resolved = current.resolve()
-
-    if not resolved.is_relative_to(root):
-        raise InvalidInputError("Path must stay inside the repository.")
-
-    return root, resolved
+    return root, candidate
 
 
 def get_tree(repository_id: str, relative_path: str = "") -> dict:
-    root, directory = _resolve_safe_path(repository_id, relative_path)
+    """
+    Return immediate accepted children of a directory.
+
+    This preserves the existing Streamlit API contract.
+    """
+    root, directory = _resolve_safe_path(
+        repository_id,
+        relative_path,
+    )
 
     if not directory.is_dir():
         raise NotFoundError("Directory not found.")
 
+    settings = get_settings()
     entries: list[dict] = []
 
-    for item in directory.iterdir():
-        if _is_excluded_name(item.name) or item.is_symlink():
+    try:
+        children = list(directory.iterdir())
+    except OSError as exc:
+        raise InvalidInputError(
+            "Directory could not be read."
+        ) from exc
+
+    for item in children:
+        result = check_entry(
+            root,
+            item,
+            max_file_size_bytes=settings.max_file_size_bytes,
+        )
+
+        if not result.allowed:
             continue
 
         if item.is_dir():
@@ -417,13 +479,21 @@ def get_tree(repository_id: str, relative_path: str = "") -> dict:
     )
 
     return {
-        "path": "" if directory == root else directory.relative_to(root).as_posix(),
+        "path": (
+            ""
+            if directory == root
+            else directory.relative_to(root).as_posix()
+        ),
         "entries": entries,
     }
 
 
 def read_file(repository_id: str, relative_path: str) -> dict:
-    root, file_path = _resolve_safe_path(repository_id, relative_path)
+    """Read an accepted UTF-8 file without changing its line endings."""
+    root, file_path = _resolve_safe_path(
+        repository_id,
+        relative_path,
+    )
 
     if not file_path.is_file():
         raise NotFoundError("File not found.")
@@ -433,16 +503,20 @@ def read_file(repository_id: str, relative_path: str) -> dict:
 
     if settings.allowed_file_extensions:
         if suffix not in settings.allowed_file_extensions:
-            raise InvalidInputError("This file extension is not allowed.")
+            raise InvalidInputError(
+                "This file extension is not allowed."
+            )
 
-    if file_path.stat().st_size > settings.max_file_size_bytes:
-        raise InvalidInputError("File exceeds the configured size limit.")
-
-    with file_path.open("rb") as file:
-        raw = file.read(settings.max_file_size_bytes + 1)
+    try:
+        with file_path.open("rb") as file:
+            raw = file.read(settings.max_file_size_bytes + 1)
+    except OSError as exc:
+        raise InvalidInputError("File could not be read.") from exc
 
     if len(raw) > settings.max_file_size_bytes:
-        raise InvalidInputError("File exceeds the configured size limit.")
+        raise InvalidInputError(
+            "File exceeds the configured size limit."
+        )
 
     if b"\x00" in raw:
         raise InvalidInputError("Binary files cannot be displayed.")

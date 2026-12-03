@@ -12,8 +12,12 @@ class RepositoryConnectRequest(BaseModel):
 class ProjectMetadata(BaseModel):
     languages: list[str] = Field(default_factory=list)
     frameworks: list[str] = Field(default_factory=list)
+    package_managers: list[str] = Field(default_factory=list)
     test_frameworks: list[str] = Field(default_factory=list)
+    build_tools: list[str] = Field(default_factory=list)
+    entry_points: list[str] = Field(default_factory=list)
     total_files: int | None = None
+    evidence: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class RepositoryResponse(BaseModel):
@@ -23,7 +27,9 @@ class RepositoryResponse(BaseModel):
     status: str
     commit_sha: str | None = None
     error: str | None = None
-    project_metadata: ProjectMetadata = Field(default_factory=ProjectMetadata)
+    project_metadata: ProjectMetadata = Field(
+        default_factory=ProjectMetadata
+    )
 
 
 class RepositoryEntry(BaseModel):
@@ -43,4 +49,3 @@ class RepositoryFileResponse(BaseModel):
     language: str
     size_bytes: int
     hash: str
-    

@@ -112,7 +112,7 @@ def mark_interrupted_work() -> None:
             UPDATE repositories
             SET status = 'failed',
                 error = 'Repository processing was interrupted by a restart.'
-            WHERE status IN ('pending', 'cloning')
+            WHERE status IN ('pending', 'cloning', 'processing')
             """
         )
 
