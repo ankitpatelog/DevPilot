@@ -42,3 +42,27 @@ Thumbs.db
 
 # Logs
 *.log
+
+
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets
+.env
+
+# Runtime data
+data/*
+!data/.gitkeep
+
+workspaces/*
+!workspaces/.gitkeep
+
+# SQLite sidecar files
+*.db
+*.db-shm
+*.db-wal
