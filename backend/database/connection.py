@@ -53,6 +53,22 @@ def initialize_database() -> None:
                 error TEXT,
                 created_at TEXT NOT NULL
             );
+            
+            CREATE TABLE IF NOT EXISTS repository_project_metadata (
+            repository_id TEXT PRIMARY KEY,
+            metadata_json TEXT NOT NULL,
+            FOREIGN KEY (repository_id) REFERENCES repositories(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS repository_files (
+            repository_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            extension TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            content_hash TEXT NOT NULL,
+            PRIMARY KEY (repository_id, path),
+            FOREIGN KEY (repository_id) REFERENCES repositories(id)
+            );
 
             CREATE TABLE IF NOT EXISTS engineering_tasks (
                 id TEXT PRIMARY KEY,
