@@ -1,4 +1,8 @@
 # DevPilot
+DevPilot is an AI software engineering workspace with a Streamlit frontend
+and a FastAPI backend. It can connect to a public GitHub repository, browse
+files, create engineering tasks, show agent activity, and review proposed
+changes.
 
 ## Screenshots
 
@@ -9,11 +13,6 @@
 ![DevPilot screenshot 3](<test images/Screenshot 2026-12-09 193616.png>)
 
 
-
-DevPilot is an AI software engineering workspace with a Streamlit frontend
-and a FastAPI backend. It can connect to a public GitHub repository, browse
-files, create engineering tasks, show agent activity, and review proposed
-changes.
 
 ## Quick start
 
