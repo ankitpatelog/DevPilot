@@ -1,5 +1,6 @@
 services:
   backend:
+    image: ankitpatel21/devpilot-backend:1.0
     build:
       context: .
       dockerfile: Dockerfile.backend
@@ -13,6 +14,7 @@ services:
     restart: unless-stopped
 
   frontend:
+    image: ankitpatel21/devpilot-frontend:1.0
     build:
       context: .
       dockerfile: Dockerfile.frontend
