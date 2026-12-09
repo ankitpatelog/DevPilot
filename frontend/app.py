@@ -42,7 +42,7 @@ def main() -> None:
     initialize_session_state()
     api = APIClient()
 
-    st.title("🤖 CodePilot AI")
+    st.title("🤖 DevPilot AI")
     st.caption("Your AI Software Engineering Team")
 
     st.write(

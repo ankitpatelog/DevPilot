@@ -238,8 +238,7 @@ def apply_approved_replacement(task_id: str) -> dict:
             """
             UPDATE repositories
             SET status = 'stale',
-                error = 'Workspace changed or approval requires inspection. '
-                        'Reconnect the repository to build a new index.'
+            error = 'Workspace changed or approval requires inspection. Reconnect the repository to build a new index.'
             WHERE id = ? AND status = 'ready' AND commit_sha = ?
             """,
             (repository_id, indexed_commit),
@@ -330,10 +329,7 @@ def apply_approved_replacement(task_id: str) -> dict:
                     UPDATE engineering_tasks
                     SET status = 'approval_uncertain',
                         current_agent = NULL,
-                        error = (
-                            'Approval did not finish cleanly. Inspect the '
-                            'workspace and reconnect the repository.'
-                        )
+                                                error = 'Approval did not finish cleanly. Inspect the workspace and reconnect the repository.'
                     WHERE id = ? AND status = 'applying'
                     """,
                     (task_id,),

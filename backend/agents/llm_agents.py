@@ -191,10 +191,10 @@ def create_openai_model(
     api_key: str,
 ) -> ChatOpenAI:
     """
-    Create a Groq chat model using its OpenAI-compatible API.
+    Create a Gemini model using Google's OpenAI-compatible API.
 
-    The existing function name is retained so the task service does not need
-    to change. Supply the Groq key and model name through .env.
+    The existing function name is retained for compatibility with
+    the task service.
     """
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("model_name must be a non-empty string")
@@ -205,7 +205,7 @@ def create_openai_model(
     return ChatOpenAI(
         model=model_name.strip(),
         api_key=api_key.strip(),
-        base_url="https://api.groq.com/openai/v1",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         temperature=0,
         max_tokens=4096,
         timeout=60,

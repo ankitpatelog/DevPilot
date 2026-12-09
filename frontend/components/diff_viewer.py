@@ -5,7 +5,7 @@ from frontend.services.api_client import APIClient, APIClientError
 
 @st.fragment(run_every="5s")
 def render_diff_viewer(api: APIClient) -> None:
-    """Show the proposed diff, test result, review, and rejection option."""
+    """Show the proposed diff, test result, review, and approval options."""
     st.subheader("Proposed changes")
 
     task_id = st.session_state.get("task_id")
@@ -46,9 +46,7 @@ def render_diff_viewer(api: APIClient) -> None:
             if diff:
                 st.code(str(diff), language="diff")
             else:
-                st.caption(
-                    "No textual diff is available for this change."
-                )
+                st.caption("No textual diff is available for this change.")
 
     if isinstance(test_results, dict) and test_results:
         st.markdown("**Test results**")
@@ -76,7 +74,7 @@ def render_diff_viewer(api: APIClient) -> None:
     if status != "proposed" or not files:
         return
 
-        st.warning(
+    st.warning(
         "Review the diff and test result carefully. Approval currently "
         "supports replacing one existing file only."
     )
@@ -108,14 +106,3 @@ def render_diff_viewer(api: APIClient) -> None:
                 st.rerun()
             except APIClientError as exc:
                 st.error(f"Could not reject changes: {exc}")
-
-    if st.button(
-        "Reject changes",
-        key=f"reject:{task_id}",
-        use_container_width=True,
-    ):
-        try:
-            api.reject_task(str(task_id))
-            st.rerun()
-        except APIClientError as exc:
-            st.error(f"Could not reject changes: {exc}")
