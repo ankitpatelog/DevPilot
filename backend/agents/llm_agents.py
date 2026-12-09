@@ -46,18 +46,30 @@ ROLE_INSTRUCTIONS: Dict[str, str] = {
         "Create a short plan for a change to one file. "
         "Mention assumptions and risks."
     ),
-    "coder": (
+        "coder": (
         "Propose a change to exactly one file using the supplied context "
-        "and plan. Include the repository-relative path, the intended "
-        "operation, a short explanation, and the complete proposed file "
-        "content. If there is insufficient information, explain what is "
-        "missing instead of inventing file contents."
+        "and plan. Return ONLY a JSON object with exactly four keys: "
+        '"operation", "path", "reason", and "content". '
+        '"operation" must be "create", "replace", or "delete". '
+        '"path" must be a repository-relative file path. '
+        '"reason" must be a short explanation. '
+        'For create or replace, "content" must be the complete proposed '
+        "file text as a JSON string. For delete, it must be null. "
+        "Do not include Markdown fences, extra keys, or extra text. "
+        "If there is insufficient information to propose a safe change, "
+        "explain what is missing instead of inventing file contents."
     ),
     "debugger": (
-        "Inspect the existing proposal and test summary. If the summary "
-        "contains an actionable failure, propose a revised change to one "
-        "file with its path and complete content. Do not claim to have "
-        "rerun tests."
+        "Inspect the existing proposal and test summary. If the failure "
+        "is actionable, return ONLY a revised JSON object with exactly "
+        'four keys: "operation", "path", "reason", and "content". '
+        '"operation" must be "create", "replace", or "delete". '
+        '"path" must be a repository-relative file path. '
+        '"reason" must be a short explanation. '
+        'For create or replace, "content" must be the complete proposed '
+        "file text as a JSON string. For delete, it must be null. "
+        "Do not include Markdown fences, extra keys, or extra text. "
+        "Do not claim to have rerun tests."
     ),
     "reviewer": (
         "Review the proposal against the task and reported test result. "
@@ -138,7 +150,27 @@ def build_llm_agents(
                 HumanMessage(content=_state_as_text(state)),
             ]
 
-            return _response_text(model.invoke(messages))
+            response = model.invoke(messages)
+
+            try:
+                return _response_text(response)
+            except ValueError:
+                import logging
+
+                content = getattr(response, "content", None)
+                metadata = getattr(response, "response_metadata", {}) or {}
+                extra = getattr(response, "additional_kwargs", {}) or {}
+
+                logging.getLogger(__name__).warning(
+                    "Unusable LLM response: role=%s content_type=%s "
+                    "content_length=%s finish_reason=%s extra_keys=%s",
+                    role,
+                    type(content).__name__,
+                    len(content) if isinstance(content, (str, list)) else None,
+                    metadata.get("finish_reason"),
+                    sorted(extra.keys()) if isinstance(extra, dict) else [],
+                )
+                raise
 
         return agent
 
@@ -159,10 +191,10 @@ def create_openai_model(
     api_key: str,
 ) -> ChatOpenAI:
     """
-    Create an OpenAI chat model.
+    Create a Groq chat model using its OpenAI-compatible API.
 
-    Supply the model name and API key from trusted backend configuration.
-    Do not hard-code credentials in source files.
+    The existing function name is retained so the task service does not need
+    to change. Supply the Groq key and model name through .env.
     """
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("model_name must be a non-empty string")
@@ -173,7 +205,9 @@ def create_openai_model(
     return ChatOpenAI(
         model=model_name.strip(),
         api_key=api_key.strip(),
+        base_url="https://api.groq.com/openai/v1",
         temperature=0,
+        max_tokens=4096,
         timeout=60,
         max_retries=1,
     )

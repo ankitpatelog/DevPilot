@@ -119,6 +119,38 @@ def _tests_not_configured(state: dict) -> dict:
         "summary": "Docker testing is not connected to task execution yet.",
     }
 
+def _select_tester(settings, *, repository_id: str, commit_sha: str):
+    """
+    Use Docker when a trusted sandbox image is configured.
+
+    The backend chooses the command and image; the model cannot choose them.
+    """
+    if not settings.sandbox_image:
+        return _tests_not_configured
+
+    policy = ExecutionPolicy(
+        image=settings.sandbox_image.strip(),
+        timeout_seconds=min(settings.execution_timeout_seconds, 600),
+    )
+
+    # Return exit code 127 if pytest is missing. The Docker tester
+    # interprets that as "not_run", not as a passing test.
+    pytest_script = (
+        "import importlib.util, runpy, sys; "
+        "spec = importlib.util.find_spec('pytest'); "
+        "print('pytest is not installed in the sandbox image', "
+        "file=sys.stderr) if spec is None else None; "
+        "sys.exit(127) if spec is None else None; "
+        "sys.argv = ['pytest', '-p', 'no:cacheprovider']; "
+        "runpy.run_module('pytest', run_name='__main__')"
+    )
+
+    return make_docker_tester(
+        repository_id=repository_id,
+        commit_sha=commit_sha,
+        policy=policy,
+        command=["python", "-B", "-c", pytest_script],
+    )
 
 def _run_workflow_for_task(task: dict) -> dict:
     """
@@ -165,9 +197,15 @@ def _run_workflow_for_task(task: dict) -> dict:
         api_key=api_key,
     )
 
+    tester = _select_tester(
+        settings,
+        repository_id=task["repository_id"],
+        commit_sha=commit_sha,
+    )
+
     agents = build_llm_agents(
         model=model,
-        tester=_tests_not_configured,
+        tester=tester,
     )
 
     return run_repository_workflow(
@@ -263,8 +301,8 @@ def run_task(task_id: str) -> None:
                 task_id=task_id,
                 stage="workflow",
                 message=(
-                    "Proposal created. Docker tests have not been run, "
-                    "and no repository files have been changed."
+                    "Proposal created. Check the displayed test result. "
+                    "No repository files have been changed."
                 ),
             )
         except Exception:
