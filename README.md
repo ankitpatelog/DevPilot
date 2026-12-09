@@ -8,7 +8,7 @@
 
 ![DevPilot screenshot 3](<test images/Screenshot 2026-12-09 193616.png>)
 
-![DevPilot screenshot 4](<test images/Screenshot 2026-12-09 193851.png>)
+
 
 DevPilot is an AI software engineering workspace with a Streamlit frontend
 and a FastAPI backend. It can connect to a public GitHub repository, browse
