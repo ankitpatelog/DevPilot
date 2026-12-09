@@ -1,8 +1,5 @@
 # DevPilot
-DevPilot is an AI software engineering workspace with a Streamlit frontend
-and a FastAPI backend. It can connect to a public GitHub repository, browse
-files, create engineering tasks, show agent activity, and review proposed
-changes.
+DevPilot is a multi-level AI software engineering agent that analyzes GitHub repositories, builds implementation plans, proposes code changes, runs tests, and provides reviewable diffs through a Streamlit interface.
 
 ## Screenshots
 
