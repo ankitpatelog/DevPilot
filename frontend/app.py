@@ -1,4 +1,10 @@
+import sys
+from pathlib import Path
+
 import streamlit as st
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from frontend.components.agent_activity import render_agent_activity
 from frontend.components.code_viewer import render_code_viewer
