@@ -1,215 +1,123 @@
-"# DevPilot" 
-python -m streamlit run frontend/app.py
+# DevPilot
+
+DevPilot is an AI software engineering workspace with a Streamlit frontend
+and a FastAPI backend. It can connect to a public GitHub repository, browse
+files, create engineering tasks, show agent activity, and review proposed
+changes.
+
+## Quick start
+
+Clone the repository:
+
+```bash
+git clone https://github.com/ankitpatelog/DevPilot.git
+cd DevPilot
+```
+
+Or fork [ankitpatelog/DevPilot](https://github.com/ankitpatelog/DevPilot) on
+GitHub and clone your fork.
+
+For local Python setup, Docker Desktop setup, environment variables, and
+troubleshooting, read [SETUP.md](SETUP.md). For the complete data flow,
+agent graph, task lifecycle, and code map, read [WORKING.md](WORKING.md).
+
+## Run locally
+
+Start the backend:
+
+```bash
 uvicorn backend.main:app --reload --port 8000
+```
 
-<!-- tests -->
-python -m pytest tests/integration/test_api.py -v
+Start the frontend in another terminal:
 
+```bash
+BACKEND_API_URL=http://localhost:8000 streamlit run frontend/app.py
+```
 
+On Windows PowerShell, use:
 
+```powershell
+$env:BACKEND_API_URL="http://localhost:8000"
+python -m streamlit run frontend/app.py
+```
 
-set "DEVPILOT_TEST_IMAGE=python@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34"
-python -m pytest tests/integration/test_docker_runner_integration.py -v
+Open `http://localhost:8501` in your browser.
 
+## Docker Desktop images
 
+Prebuilt images are available on Docker Hub:
 
+- [DevPilot backend image](https://hub.docker.com/repository/docker/ankitpatel21/devpilot-backend/general)
+- [DevPilot frontend image](https://hub.docker.com/repository/docker/ankitpatel21/devpilot-frontend/general)
 
+The frontend must be given the backend URL. Docker Desktop users can run the
+images with the commands in [SETUP.md](SETUP.md).
 
+## Project links
 
-subsegment --> 01
-14. Backend API contract
-To make this frontend and the future FastAPI backend work together, implement the following responses.
+- [GitHub repository](https://github.com/ankitpatelog/DevPilot)
+- [Setup guide](SETUP.md)
+- [How DevPilot works](WORKING.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Architecture](docs/architecture.md)
+- [Security notes](docs/security.md)
 
-Health
-GET /health
-JSON
+## Tests
 
-{
-  "status": "healthy"
-}
-Connect repository
-POST /repositories/connect
-Request:
+The repository includes unit and integration tests.
 
-JSON
+Run all tests:
 
-{
-  "url": "https://github.com/example/project"
-}
-Response:
+```bash
+python -m pytest -q
+```
 
-JSON
+Run only unit tests:
 
-{
-  "id": "repo_001",
-  "status": "pending"
-}
-The endpoint should return promptly and perform the clone/indexing work in the background.
+```bash
+python -m pytest tests/unit -q
+```
 
-Repository details
-GET /repositories/repo_001
-JSON
+Run API and repository integration tests:
 
-{
-  "id": "repo_001",
-  "name": "project",
-  "url": "https://github.com/example/project",
-  "status": "ready",
-  "commit_sha": "abc123",
-  "error": null,
-  "project_metadata": {
-    "languages": ["Python"],
-    "frameworks": ["FastAPI"],
-    "test_frameworks": ["pytest"],
-    "total_files": 42
-  }
-}
-Directory listing
-GET /repositories/repo_001/tree?path=
-JSON
+```bash
+python -m pytest tests/integration/test_api.py tests/integration/test_repository_ingestion.py -q
+```
 
-{
-  "path": "",
-  "entries": [
-    {
-      "name": "backend",
-      "path": "backend",
-      "type": "directory"
-    },
-    {
-      "name": "README.md",
-      "path": "README.md",
-      "type": "file"
-    }
-  ]
-}
-A request for path=backend returns only that directory’s immediate children.
+Run Docker sandbox integration tests when Docker Desktop is running:
 
-File content
-GET /repositories/repo_001/file?path=README.md
-JSON
+```bash
+python -m pytest tests/integration/test_docker_runner_integration.py -q
+```
 
-{
-  "path": "README.md",
-  "content": "# Project\n",
-  "language": "markdown",
-  "size_bytes": 10,
-  "hash": "example-hash"
-}
-The backend must validate paths and reject traversal and unsafe symlinks.
+### Test files
 
-Create task
-POST /tasks
-Request:
+- `tests/integration/test_api.py` — health, repository, file, task, event,
+  path safety, and patch endpoints.
+- `tests/integration/test_repository_ingestion.py` — ingestion, indexing,
+  code search, symbol search, architecture reports, and dependencies.
+- `tests/integration/test_repository_flow.py` — repository workflow behavior.
+- `tests/integration/test_docker_runner_integration.py` — Docker execution,
+  isolation, read-only behavior, timeouts, and cleanup.
+- `tests/unit/test_agent_workflow.py` — graph routing, retries, validation,
+  and reviewer behavior.
+- `tests/unit/test_llm_agents.py` — model-backed agent adapters and safety
+  instructions without network calls.
+- `tests/unit/test_repository_workflow.py` — context creation and proposal
+  validation around the agent workflow.
+- `tests/unit/test_task_workflow_integration.py` — task claiming, proposal
+  persistence, failure states, and duplicate-run protection.
+- `tests/unit/test_repository_tools.py` and `tests/unit/test_search_tools.py`
+  — agent tool permissions, repository scoping, and search behavior.
+- `tests/unit/test_downloader.py`, `test_github_client.py`, and
+  `test_file_filter.py` — cloning, GitHub URL/API handling, and safe file
+  filtering.
+- `tests/unit/test_parser.py`, `test_symbol_extractor.py`, and
+  `test_dependency_graph.py` — source parsing and dependency relationships.
+- `tests/unit/test_scanner.py`, `test_project_detector.py`, and
+  `test_report.py` — repository scanning, project detection, and reports.
 
-JSON
+## License
 
-{
-  "repository_id": "repo_001",
-  "description": "Fix the error handling.",
-  "task_type": "BUG_FIX",
-  "target_files": ["backend/main.py"]
-}
-Response:
-
-JSON
-
-{
-  "id": "task_001",
-  "status": "pending"
-}
-Task status and plan
-GET /tasks/task_001
-JSON
-
-{
-  "id": "task_001",
-  "status": "running",
-  "current_agent": "planner",
-  "error": null,
-  "plan": {
-    "summary": "Improve error handling.",
-    "steps": [
-      "Inspect the current implementation.",
-      "Update the error handling.",
-      "Run relevant tests."
-    ],
-    "acceptance_criteria": [
-      "Errors are handled consistently."
-    ],
-    "risks": [
-      "Existing error messages may change."
-    ]
-  }
-}
-plan may be null while the planner is still working.
-
-Task events
-GET /tasks/task_001/events?after=0
-JSON
-
-{
-  "events": [
-    {
-      "id": 1,
-      "timestamp": "2025-01-01T12:00:00Z",
-      "stage": "planning",
-      "agent": "planner",
-      "level": "info",
-      "message": "Creating an implementation plan."
-    }
-  ]
-}
-Event IDs must be increasing integers. The endpoint should return events whose IDs are greater than after.
-
-Diff
-GET /tasks/task_001/diff
-Before a patch exists:
-
-JSON
-
-{
-  "status": "pending",
-  "files": [],
-  "test_results": {},
-  "review_findings": []
-}
-When ready for approval:
-
-JSON
-
-{
-  "status": "awaiting_approval",
-  "files": [
-    {
-      "path": "backend/main.py",
-      "diff": "--- a/backend/main.py\n+++ b/backend/main.py\n@@ -1 +1 @@\n-old\n+new"
-    }
-  ],
-  "test_results": {
-    "status": "passed",
-    "summary": "All relevant tests passed.",
-    "logs": "2 passed"
-  },
-  "review_findings": [
-    "No critical issues found."
-  ]
-}
-Approval and rejection
-text
-
-POST /tasks/{id}/approve
-POST /tasks/{id}/reject
-The backend must check that the patch is eligible for the requested transition. Approval should only apply the validated patch to the designated working repository.
-
-Step checklist
-Step	File	Included
-1.1	state.py, app.py	Session state and main layout
-1.2	services/api_client.py	API calls, timeouts and errors
-1.3	components/repository_view.py	Connect form and status polling
-1.4	components/file_explorer.py	Lazy directory browsing and filename filter
-1.5	components/code_viewer.py	Read-only code and metadata
-1.6	components/task_panel.py	Task creation form
-1.7	components/agent_activity.py	Incremental event polling
-1.8	components/plan_viewer.py	Plan, criteria and risks
-1.9	components/diff_viewer.py	Diff, tests, review and approval
+See the repository for licensing information.
